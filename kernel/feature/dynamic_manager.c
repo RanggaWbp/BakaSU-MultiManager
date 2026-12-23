@@ -40,7 +40,7 @@ bool ksu_is_dynamic_manager_enabled(void)
 
 apk_sign_key_t ksu_get_dynamic_manager_sign(void)
 {
-    apk_sign_key_t sign_key = { .size = dynamic_manager.size, .sha256 = dynamic_manager.hash };
+    apk_sign_key_t sign_key = { .size = dynamic_manager.size, .sha256 = dynamic_manager.hash, .name = "Dynamic Manager" };
 
     return sign_key;
 }

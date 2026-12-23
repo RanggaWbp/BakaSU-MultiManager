@@ -34,15 +34,16 @@ struct sdesc {
 };
 
 static apk_sign_key_t apk_sign_keys[] = {
-    { EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */
+    { 0, EXPECTED_HASH_BAKASU, "BakaSU" },
 #ifdef EXPECTED_PR_BUILD_SIZE
-    { EXPECTED_PR_BUILD_SIZE, EXPECTED_PR_BUILD_HASH }, // PR build random hash
+    { EXPECTED_PR_BUILD_SIZE, EXPECTED_PR_BUILD_HASH, "PR build" },
 #endif
 #ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT
-    { EXPECTED_SIZE_OFFICIAL, EXPECTED_HASH_OFFICIAL }, // tiann/KernelSU
-    { EXPECTED_SIZE_KOWX712, EXPECTED_HASH_KOWX712 }, // KOWX712/KernelSU
+#define KSU_MANAGER_SIG_ENTRY(name, hash) { 0, hash, name },
+    KSU_MANAGER_SIG_LIST(KSU_MANAGER_SIG_ENTRY)
+#undef KSU_MANAGER_SIG_ENTRY
 #ifdef EXPECTED_SIZE
-    { EXPECTED_SIZE, EXPECTED_HASH }, // Custom
+    { EXPECTED_SIZE, EXPECTED_HASH, "Custom" },
 #endif
 #endif
 };
@@ -136,21 +137,29 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matc
     if (certificate_size > INT_MAX || certificate_size > (u64)(certificates_end - *pos))
         return false;
 
-#define CERT_MAX_LENGTH 1024
+#define CERT_MAX_LENGTH 8192
     if (certificate_size > CERT_MAX_LENGTH) {
-        pr_info("cert length overlimit\n");
+        pr_info("cert length overlimit: %u > %d\n", certificate_size, CERT_MAX_LENGTH);
         return false;
     }
 
-    char cert[CERT_MAX_LENGTH];
-    if (!read_exact(fp, cert, certificate_size, pos, certificates_end))
+    /* Heap, not stack: 4096-bit RSA certificates already exceed 1 KiB. */
+    char *cert = kmalloc(certificate_size, GFP_KERNEL);
+    if (!cert)
         return false;
+
+    if (!read_exact(fp, cert, certificate_size, pos, certificates_end)) {
+        kfree(cert);
+        return false;
+    }
 
     unsigned char digest[SHA256_DIGEST_SIZE];
     if (ksu_sha256(cert, certificate_size, digest)) {
         pr_info("sha256 error\n");
+        kfree(cert);
         return false;
     }
+    kfree(cert);
 
     char hash_str[SHA256_DIGEST_SIZE * 2 + 1];
     hash_str[SHA256_DIGEST_SIZE * 2] = '\0';
@@ -165,9 +174,11 @@ static bool check_block(struct file *fp, loff_t *pos, loff_t block_end, u8 *matc
     BUILD_BUG_ON(ARRAY_SIZE(apk_sign_keys) >= 253);
     for (i = 0; i < ARRAY_SIZE(apk_sign_keys); i++) {
         sign_key = apk_sign_keys[i];
-        if (certificate_size == sign_key.size && strcmp(sign_key.sha256, hash_str) == 0) {
+        if ((sign_key.size == 0 || certificate_size == sign_key.size) &&
+            strcmp(sign_key.sha256, hash_str) == 0) {
             if (matched_index)
                 *matched_index = i;
+            pr_info("Manager signature matched: %s\n", sign_key.name ? sign_key.name : "unknown");
             signature_valid = true;
             break;
         }
